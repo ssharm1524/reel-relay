@@ -13,7 +13,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from . import config, store, x
-from .frames import extract_frames, ffprobe_duration
+from .frames import extract_frames, ffprobe_duration, has_audio
 from .transcribe import (
     extract_audio,
     parse_vtt,
@@ -31,10 +31,44 @@ FORMAT = (
 )
 
 
+def _audio_format_id(info: dict) -> str | None:
+    """The best offered format that carries audio and video, if the site offers one."""
+    candidates = [
+        f for f in info.get("formats") or []
+        if f.get("acodec") not in (None, "none") and f.get("vcodec") not in (None, "none")
+        and (f.get("height") or 0) <= 720
+    ]
+    return candidates[-1]["format_id"] if candidates else None  # yt-dlp lists worst to best
+
+
 def download_video(url: str, workdir: Path) -> tuple[Path, dict]:
+    """Download a video with sound when the site offers it; return (path, info)."""
+    path, info = _download_video(url, workdir)
+    try:
+        silent = not has_audio(path)
+    except Exception:  # noqa: BLE001 - the probe is best-effort
+        silent = False
+    fallback = _audio_format_id(info) if silent else None
+    log.info(
+        "downloaded format=%s acodec=%s%s", info.get("format_id"), info.get("acodec"),
+        f" - no audio stream, retrying with format {fallback}" if fallback else "",
+    )
+    if fallback and fallback != info.get("format_id"):
+        retry_dir = workdir / "with-audio"
+        retry_dir.mkdir()
+        try:
+            retry_path, retry_info = _download_video(url, retry_dir, fmt=fallback)
+            if has_audio(retry_path):
+                return retry_path, retry_info
+        except Exception as e:  # noqa: BLE001 - keep the silent copy rather than fail
+            log.warning("audio retry failed: %s", e)
+    return path, info
+
+
+def _download_video(url: str, workdir: Path, fmt: str = FORMAT) -> tuple[Path, dict]:
     """Download the video (and any English captions) into workdir; return (path, info)."""
     opts = {
-        "format": FORMAT,
+        "format": fmt,
         "outtmpl": str(workdir / "video.%(ext)s"),
         "merge_output_format": "mp4",
         "writesubtitles": True,

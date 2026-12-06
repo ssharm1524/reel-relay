@@ -92,3 +92,49 @@ def test_retranscribe_endpoint_queues_missing_reels(tmp_db, monkeypatch):
     one = client.post("/retranscribe?limit=1", headers={"X-Ingest-Secret": "s3cret"}).json()
     assert one == {"queued": 1, "ids": [first]}
     assert queued == [(main.run_retranscribe, (first, "https://x/1"))]
+
+
+def test_download_video_retries_with_an_audio_format_when_the_file_is_silent(tmp_path, monkeypatch):
+    info = {
+        "format_id": "bytevc1_720p",
+        "acodec": "aac",
+        "formats": [
+            {"format_id": "h264_540p", "acodec": "aac", "vcodec": "h264", "height": 540},
+            {"format_id": "h264_720p", "acodec": "aac", "vcodec": "h264", "height": 720},
+            {"format_id": "h264_1080p", "acodec": "aac", "vcodec": "h264", "height": 1080},
+            {"format_id": "audio", "acodec": "aac", "vcodec": "none", "height": None},
+        ],
+    }
+    calls = []
+
+    def fake_download(url, wd, fmt=ingest.FORMAT):
+        calls.append(fmt)
+        p = Path(wd) / ("silent.mp4" if fmt == ingest.FORMAT else "sound.mp4")
+        p.write_bytes(b"x")
+        return p, {**info, "format_id": fmt}
+
+    monkeypatch.setattr(ingest, "_download_video", fake_download)
+    monkeypatch.setattr(ingest, "has_audio", lambda p: p.name == "sound.mp4")
+
+    path, got = ingest.download_video("https://www.tiktok.com/t/x/", tmp_path)
+
+    assert calls == [ingest.FORMAT, "h264_720p"]
+    assert path.name == "sound.mp4" and got["format_id"] == "h264_720p"
+
+
+def test_download_video_keeps_a_silent_file_when_no_audio_format_exists(tmp_path, monkeypatch):
+    info = {"format_id": "dash-1v", "acodec": "none",
+            "formats": [{"format_id": "dash-1v", "acodec": "none", "vcodec": "h264", "height": 720}]}
+    calls = []
+
+    def fake_download(url, wd, fmt=ingest.FORMAT):
+        calls.append(fmt)
+        p = Path(wd) / "silent.mp4"
+        p.write_bytes(b"x")
+        return p, info
+
+    monkeypatch.setattr(ingest, "_download_video", fake_download)
+    monkeypatch.setattr(ingest, "has_audio", lambda p: False)
+
+    path, _ = ingest.download_video("https://www.instagram.com/reel/x/", tmp_path)
+    assert calls == [ingest.FORMAT] and path.name == "silent.mp4"

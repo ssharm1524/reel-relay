@@ -39,6 +39,16 @@ def ffprobe_duration(video: Path) -> float:
         raise FfmpegError(f"could not read duration of {video.name}: {e}") from e
 
 
+def has_audio(video: Path) -> bool:
+    proc = _run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=index", "-of", "csv=p=0", str(video),
+        ]
+    )
+    return bool(proc.stdout.strip())
+
+
 def keyframe_times(video: Path) -> list[float]:
     """Timestamps (s) of video keyframes, via ffprobe decoding keyframes only."""
     proc = _run(
