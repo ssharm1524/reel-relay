@@ -24,6 +24,7 @@ log = logging.getLogger("reel-relay.ingest")
 # best mp4 <= 720p, falling back gracefully for extractors without mp4 variants
 FORMAT = (
     "bv*[ext=mp4][height<=720]+ba[ext=m4a]/"
+    "bv*[height<=720]+ba/"
     "b[ext=mp4][height<=720]/b[height<=720]/b"
 )
 
@@ -196,10 +197,11 @@ def retranscribe(reel_id: str, url: str) -> tuple[bool, str]:
     """
     workdir = Path(tempfile.mkdtemp(prefix=f"retranscribe-{reel_id}-"))
     try:
-        video, _info = download_video(url, workdir)
+        video, info = download_video(url, workdir)
         transcript, source, warning = _build_transcript(video, workdir)
         if not transcript:
-            return False, warning or "no speech found"
+            fmt = f"format={info.get('format_id')} acodec={info.get('acodec')}"
+            return False, f"{warning or 'no speech found'} ({fmt})"
         store.set_transcript(reel_id, transcript, source)
         return True, f"{len(transcript)} segments ({source})"
     except Exception as e:  # noqa: BLE001 - report and move on to the next reel

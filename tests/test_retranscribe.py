@@ -67,6 +67,8 @@ def test_retranscribe_failure_leaves_the_reel_unchanged(tmp_db, monkeypatch, dow
 
     assert not ok
     assert ("instagram said no" if download_fails else "transcription failed: 500") in detail
+    if not download_fails:
+        assert "format=None acodec=None" in detail
     assert store.get_reel(reel_id) == before
 
 
