@@ -189,6 +189,25 @@ def run_pipeline(reel_id: str, url: str) -> None:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def retranscribe(reel_id: str, url: str) -> tuple[bool, str]:
+    """Download a stored reel again and replace its transcript.
+
+    Never touches frames or status: on any failure the reel is left exactly as it was.
+    """
+    workdir = Path(tempfile.mkdtemp(prefix=f"retranscribe-{reel_id}-"))
+    try:
+        video, _info = download_video(url, workdir)
+        transcript, source, warning = _build_transcript(video, workdir)
+        if not transcript:
+            return False, warning or "no speech found"
+        store.set_transcript(reel_id, transcript, source)
+        return True, f"{len(transcript)} segments ({source})"
+    except Exception as e:  # noqa: BLE001 - report and move on to the next reel
+        return False, f"{type(e).__name__}: {e}"
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 def run_pipeline_media(reel_id: str, media_url: str, title: str = "") -> None:
     """Background task (Instagram DM webhook): download a direct CDN video URL, then process."""
     log.info("[%s] ingest started (DM webhook)", reel_id)

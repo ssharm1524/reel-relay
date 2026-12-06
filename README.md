@@ -127,6 +127,18 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 
 `make secrets` fills the two required secrets for you.
 
+### Transcribe reels saved without a transcript
+
+Reels saved before a speech-to-text key was set have an empty transcript.
+Run this where the server runs (on Railway: `railway ssh`) to download each one again and fill it in:
+
+```bash
+python -m server.retranscribe --dry-run   # list them
+python -m server.retranscribe             # transcribe them
+```
+
+It changes only the transcript; frames and the rest of each reel stay as they are, and a reel that fails is left untouched.
+
 ## Security
 
 - The server binds `127.0.0.1` only; the tunnel is the sole path in.

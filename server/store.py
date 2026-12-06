@@ -87,6 +87,26 @@ def mark_ready(
         )
 
 
+def reels_missing_transcript() -> list[dict]:
+    """Ready reels whose transcript is empty, oldest first."""
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM reels WHERE status='ready' "
+            "AND (transcript_json IS NULL OR transcript_json IN ('', '[]')) "
+            "ORDER BY created_at, rowid"
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def set_transcript(reel_id: str, transcript: list[dict], transcript_source: str) -> None:
+    """Replace only the transcript; frames, title and status stay as they are."""
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "UPDATE reels SET transcript_json=?, transcript_source=?, error=NULL WHERE id=?",
+            (json.dumps(transcript, ensure_ascii=False), transcript_source, reel_id),
+        )
+
+
 def fail_stale_pending() -> int:
     """Mark orphaned 'pending' rows failed (pipeline runs in-process, so any row
     still pending at startup was killed mid-flight and will never finish)."""
