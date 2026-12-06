@@ -21,3 +21,22 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -q
+
+  # Railway's GitHub app sits on another account, so main deploys from here.
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: railway-production
+      cancel-in-progress: false
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy to Railway
+        run: railway up --ci --service b56ccfe9-ad33-4b9c-9c0b-edf0d80deeb0 --environment production
