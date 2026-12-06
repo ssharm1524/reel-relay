@@ -130,11 +130,18 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 ### Transcribe reels saved without a transcript
 
 Reels saved before a speech-to-text key was set have an empty transcript.
-Run this where the server runs (on Railway: `railway ssh`) to download each one again and fill it in:
+Download each one again and fill it in, either on the server's machine:
 
 ```bash
 python -m server.retranscribe --dry-run   # list them
 python -m server.retranscribe             # transcribe them
+```
+
+or over HTTP, which queues them on the running server's workers (outcomes go to the server log):
+
+```bash
+curl -X POST -H "X-Ingest-Secret: $INGEST_SECRET" "https://<your-host>/retranscribe?dry_run=true"
+curl -X POST -H "X-Ingest-Secret: $INGEST_SECRET" "https://<your-host>/retranscribe"   # add ?limit=1 to try one
 ```
 
 It changes only the transcript; frames and the rest of each reel stay as they are, and a reel that fails is left untouched.

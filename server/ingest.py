@@ -208,6 +208,12 @@ def retranscribe(reel_id: str, url: str) -> tuple[bool, str]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def run_retranscribe(reel_id: str, url: str) -> None:
+    """Queue job: retranscribe one reel and log the outcome."""
+    ok, detail = retranscribe(reel_id, url)
+    log.info("[%s] retranscribe %s: %s", reel_id, "ok" if ok else "FAILED", detail)
+
+
 def run_pipeline_media(reel_id: str, media_url: str, title: str = "") -> None:
     """Background task (Instagram DM webhook): download a direct CDN video URL, then process."""
     log.info("[%s] ingest started (DM webhook)", reel_id)

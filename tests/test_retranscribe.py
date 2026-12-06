@@ -68,3 +68,25 @@ def test_retranscribe_failure_leaves_the_reel_unchanged(tmp_db, monkeypatch, dow
     assert not ok
     assert ("instagram said no" if download_fails else "transcription failed: 500") in detail
     assert store.get_reel(reel_id) == before
+
+
+def test_retranscribe_endpoint_queues_missing_reels(tmp_db, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from server import main
+
+    monkeypatch.setattr(config, "INGEST_SECRET", "s3cret")
+    first = _ready("https://x/1", [])
+    second = _ready("https://x/2", [])
+    _ready("https://x/3", [{"start": 0.0, "end": 1.0, "text": "hi"}])
+    queued = []
+    monkeypatch.setattr(main, "enqueue", lambda fn, *args: queued.append((fn, args)))
+    client = TestClient(main.app)
+
+    assert client.post("/retranscribe").status_code == 401
+    dry = client.post("/retranscribe?dry_run=true", headers={"X-Ingest-Secret": "s3cret"}).json()
+    assert dry == {"queued": 0, "ids": [first, second]} and queued == []
+
+    one = client.post("/retranscribe?limit=1", headers={"X-Ingest-Secret": "s3cret"}).json()
+    assert one == {"queued": 1, "ids": [first]}
+    assert queued == [(main.run_retranscribe, (first, "https://x/1"))]

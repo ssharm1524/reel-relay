@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from . import config, store, telegram
 from .frames import evenly_sample, load_manifest
-from .ingest import enqueue, run_pipeline, run_pipeline_media, start_workers
+from .ingest import enqueue, run_pipeline, run_pipeline_media, run_retranscribe, start_workers
 from .transcribe import format_transcript
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -274,6 +274,23 @@ def ingest(body: IngestBody, request: Request, background: BackgroundTasks) -> d
     enqueue(run_pipeline, reel_id, url)
     log.info("[%s] queued: %s", reel_id, url)
     return {"id": reel_id, "status": "pending"}
+
+
+@app.post("/retranscribe")
+def retranscribe_missing(request: Request, limit: int = 0, dry_run: bool = False) -> dict:
+    """Queue every ready reel with an empty transcript for a fresh transcription.
+
+    limit > 0 queues only the oldest `limit` reels. Outcomes land in the server log
+    and in each reel's transcript.
+    """
+    _check_secret(request)
+    reels = store.reels_missing_transcript()
+    if limit > 0:
+        reels = reels[:limit]
+    if not dry_run:
+        for reel in reels:
+            enqueue(run_retranscribe, reel["id"], reel["url"])
+    return {"queued": 0 if dry_run else len(reels), "ids": [r["id"] for r in reels]}
 
 
 @app.get("/reels")
