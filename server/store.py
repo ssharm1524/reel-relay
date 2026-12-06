@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS reels (
     transcript_source TEXT,
     frames_dir TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
-    error TEXT
+    error TEXT,
+    kind TEXT NOT NULL DEFAULT 'video',
+    content_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reels_created_at ON reels(created_at DESC);
 """
@@ -33,9 +35,20 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+# columns added after the first release; databases created before them get them on start
+_ADDED_COLUMNS = {
+    "kind": "TEXT NOT NULL DEFAULT 'video'",
+    "content_json": "TEXT",
+}
+
+
 def init_db() -> None:
     with closing(_connect()) as conn, conn:
         conn.executescript(SCHEMA)
+        have = {row["name"] for row in conn.execute("PRAGMA table_info(reels)")}
+        for name, decl in _ADDED_COLUMNS.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE reels ADD COLUMN {name} {decl}")
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -45,6 +58,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         d["transcript"] = json.loads(raw) if raw else []
     except json.JSONDecodeError:
         d["transcript"] = []
+    raw = d.pop("content_json", None)
+    try:
+        d["content"] = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        d["content"] = None
+    d.setdefault("kind", "video")
     return d
 
 
@@ -69,11 +88,14 @@ def mark_ready(
     transcript_source: str,
     frames_dir: str,
     warning: str | None = None,
+    kind: str = "video",
+    content: dict | None = None,
 ) -> None:
     with closing(_connect()) as conn, conn:
         conn.execute(
             """UPDATE reels SET title=?, uploader=?, duration_s=?, transcript_json=?,
-               transcript_source=?, frames_dir=?, status='ready', error=? WHERE id=?""",
+               transcript_source=?, frames_dir=?, status='ready', error=?, kind=?,
+               content_json=? WHERE id=?""",
             (
                 title,
                 uploader,
@@ -82,6 +104,8 @@ def mark_ready(
                 transcript_source,
                 frames_dir,
                 warning,
+                kind,
+                json.dumps(content, ensure_ascii=False) if content is not None else None,
                 reel_id,
             ),
         )
@@ -91,7 +115,7 @@ def reels_missing_transcript() -> list[dict]:
     """Ready reels whose transcript is empty, oldest first."""
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT * FROM reels WHERE status='ready' "
+            "SELECT * FROM reels WHERE status='ready' AND kind='video' "
             "AND (transcript_json IS NULL OR transcript_json IN ('', '[]')) "
             "ORDER BY created_at, rowid"
         ).fetchall()
@@ -153,5 +177,24 @@ def list_reels(limit: int = 10) -> list[dict]:
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT * FROM reels ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def search(query: str, limit: int = 10) -> list[dict]:
+    """Ready items whose title, author, link, transcript or saved text contain every word."""
+    words = [w for w in query.lower().split() if w]
+    if not words:
+        return []
+    haystack = (
+        "lower(coalesce(title,'') || ' ' || coalesce(uploader,'') || ' ' || url || ' ' "
+        "|| coalesce(transcript_json,'') || ' ' || coalesce(content_json,''))"
+    )
+    where = " AND ".join(f"instr({haystack}, ?) > 0" for _ in words)
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM reels WHERE status='ready' AND {where} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (*words, limit),
         ).fetchall()
     return [_row_to_dict(r) for r in rows]

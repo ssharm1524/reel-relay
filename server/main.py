@@ -16,7 +16,13 @@ from pydantic import BaseModel
 
 from . import config, store, telegram
 from .frames import evenly_sample, load_manifest
-from .ingest import enqueue, run_pipeline, run_pipeline_media, run_retranscribe, start_workers
+from .ingest import (
+    enqueue,
+    run_pipeline,
+    run_pipeline_media,
+    run_retranscribe,
+    start_workers,
+)
 from .transcribe import format_transcript
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -29,11 +35,13 @@ log = logging.getLogger("reel-relay")
 mcp = FastMCP(
     name="reel-relay",
     instructions=(
-        "Instagram reels (and other short videos) the user shared from their phone. "
-        "Each reel is stored as a timestamped transcript plus video frames, so you can "
-        "'watch' it. When the user says 'the reel I just shared/sent you', call get_reel "
-        "with no reel_id - that returns the most recent one. Use list_recent_reels to "
-        "browse, and get_reel_frames to zoom into a specific time window."
+        "Links the user shared from their phone: Instagram reels, TikToks and other short "
+        "videos (stored as a timestamped transcript plus video frames, so you can 'watch' "
+        "them), X posts (text, images, and the video if any) and X accounts (a profile "
+        "snapshot). When the user says 'the reel/post I just shared', call get_reel with no "
+        "reel_id - that returns the most recent one. When the user asks about a creator, "
+        "account or topic they saved before, call search_saved first. Use list_recent_reels "
+        "to browse, and get_reel_frames to zoom into a time window of a video."
     ),
 )
 
@@ -77,18 +85,56 @@ def _reel_or_message(reel_id: str | None) -> tuple[dict | None, str | None]:
     return None, msg
 
 
+def _is_video(reel: dict) -> bool:
+    return reel.get("kind", "video") == "video" or bool((reel.get("content") or {}).get("has_video"))
+
+
 def _reel_header(reel: dict) -> str:
     lines = [
+        f"Kind: {reel.get('kind') or 'video'}",
         f"Title: {reel.get('title') or '(untitled)'}",
         f"Uploader: {reel.get('uploader') or '(unknown)'}",
         f"URL: {reel['url']}",
-        f"Duration: {reel.get('duration_s') or '?'}s",
         f"Shared at: {reel['created_at']} (id {reel['id']})",
-        f"Transcript source: {reel.get('transcript_source') or 'none'}",
     ]
+    if _is_video(reel):
+        lines.insert(4, f"Duration: {reel.get('duration_s') or '?'}s")
+        lines.append(f"Transcript source: {reel.get('transcript_source') or 'none'}")
     if reel.get("error"):
         lines.append(f"Warning: {reel['error']}")
     return "\n".join(lines)
+
+
+def _content_text(reel: dict) -> str:
+    """The saved text of a post or account, as readable lines."""
+    c = reel.get("content") or {}
+    if c.get("type") == "account":
+        lines = [f"{c.get('name')} (@{c.get('handle')}) on {c.get('platform')} - {c.get('url')}"]
+        if c.get("bio"):
+            lines.append(f"Bio: {c['bio']}")
+        for label, key in (("Location", "location"), ("Website", "website"), ("Joined", "joined")):
+            if c.get(key):
+                lines.append(f"{label}: {c[key]}")
+        counts = ", ".join(
+            f"{c[k]} {k.replace('_', ' ')}" for k in ("followers", "following", "posts", "media_count")
+            if c.get(k) is not None
+        )
+        if counts:
+            lines.append(f"Counts: {counts}")
+        if c.get("verified"):
+            lines.append("Verified: yes")
+        return "\n".join(lines)
+    if c.get("type") == "post":
+        a = c.get("author") or {}
+        lines = [f"Post by {a.get('name')} (@{a.get('handle')}) at {c.get('created_at')}", "", c.get("text") or ""]
+        if c.get("quote"):
+            q = c["quote"]
+            lines += ["", f"Quoting @{(q.get('author') or {}).get('handle')}: {q.get('text')}"]
+        stats = ", ".join(f"{v} {k}" for k, v in (c.get("stats") or {}).items() if v is not None)
+        if stats:
+            lines += ["", f"Stats: {stats}"]
+        return "\n".join(lines)
+    return ""
 
 
 def _frame_blocks(reel: dict, entries: list[dict]) -> tuple[str, list]:
@@ -110,14 +156,36 @@ def _frame_blocks(reel: dict, entries: list[dict]) -> tuple[str, list]:
     if not loaded:
         return "No frames available.", []
     blocks: list = []
+    video = _is_video(reel)
     for n, (t, image) in enumerate(loaded, start=1):
-        blocks.append(TextContent(type="text", text=f"[frame {n}/{len(loaded)} - t={t:g}s]"))
+        label = f"[frame {n}/{len(loaded)} - t={t:g}s]" if video else f"[image {n}/{len(loaded)}]"
+        blocks.append(TextContent(type="text", text=label))
         blocks.append(image)
-    summary = (
-        f"{len(loaded)} frames follow in chronological order, each preceded by a "
-        f"label with its timestamp in seconds."
-    )
+    if video:
+        summary = (
+            f"{len(loaded)} frames follow in chronological order, each preceded by a "
+            f"label with its timestamp in seconds."
+        )
+    else:
+        summary = f"{len(loaded)} image(s) attached to this {reel.get('kind')} follow."
     return summary, blocks
+
+
+def _summary(r: dict) -> dict:
+    preview = " ".join(seg["text"] for seg in r.get("transcript") or []) or _content_text(r)
+    preview = " ".join(preview.split())
+    return {
+        "id": r["id"],
+        "kind": r.get("kind") or "video",
+        "title": r.get("title"),
+        "uploader": r.get("uploader"),
+        "url": r["url"],
+        "created_at": r["created_at"],
+        "status": r["status"],
+        "duration_s": r.get("duration_s"),
+        "preview": (preview[:200] + "...") if len(preview) > 200 else preview,
+        "error": r.get("error"),
+    }
 
 
 @mcp.tool
@@ -129,23 +197,19 @@ def list_recent_reels(limit: int = 10) -> list[dict]:
     If the user just says "the reel I sent", skip this and call get_reel directly.
     """
     limit = max(1, min(int(limit), 50))
-    out = []
-    for r in store.list_reels(limit=limit):
-        preview = " ".join(seg["text"] for seg in r.get("transcript") or [])
-        out.append(
-            {
-                "id": r["id"],
-                "title": r.get("title"),
-                "uploader": r.get("uploader"),
-                "url": r["url"],
-                "created_at": r["created_at"],
-                "status": r["status"],
-                "duration_s": r.get("duration_s"),
-                "transcript_preview": (preview[:200] + "...") if len(preview) > 200 else preview,
-                "error": r.get("error"),
-            }
-        )
-    return out
+    return [_summary(r) for r in store.list_reels(limit=limit)]
+
+
+@mcp.tool
+def search_saved(query: str, limit: int = 10) -> list[dict]:
+    """Find saved reels, posts and accounts by creator name, handle, or words in them.
+
+    Matches the title, author, link, transcript and saved post or profile text; every
+    word of the query must appear. Use this when the user asks about a creator or topic
+    they saved before ("what does @someone do?"), then get_reel(id) to read a result.
+    """
+    limit = max(1, min(int(limit), 50))
+    return [_summary(r) for r in store.search(query, limit=limit)]
 
 
 @mcp.tool
@@ -163,7 +227,11 @@ def get_reel(reel_id: str | None = None, include_frames: bool = True, max_frames
     if reel is None:
         return [TextContent(type="text", text=message)]
 
-    text = _reel_header(reel) + "\n\nTranscript:\n" + format_transcript(reel.get("transcript") or [])
+    text = _reel_header(reel)
+    if reel.get("content"):
+        text += "\n\n" + _content_text(reel)
+    if _is_video(reel):
+        text += "\n\nTranscript:\n" + format_transcript(reel.get("transcript") or [])
     blocks: list = []
     if include_frames:
         max_frames = max(1, min(int(max_frames), 20))
@@ -400,7 +468,7 @@ async def telegram_webhook(request: Request, background: BackgroundTasks):
         if chat_id and (text.startswith("/start") or not text):
             background.add_task(
                 telegram.send_message, chat_id,
-                f"Share or forward an Instagram reel to me and I'll add it to Claude. "
+                f"Share or forward a reel, TikTok, or X post or account to me and I'll add it to Claude. "
                 f"(your Telegram id is {sender_id})",
             )
         return {"ok": True}
@@ -411,7 +479,7 @@ async def telegram_webhook(request: Request, background: BackgroundTasks):
         log.info("[%s] queued from Telegram (sender %s): %s", reel_id, sender_id, url)
     background.add_task(
         telegram.send_message, chat_id,
-        f"Got it - processing {len(urls)} reel{'s' if len(urls) > 1 else ''}. "
+        f"Got it - processing {len(urls)} link{'s' if len(urls) > 1 else ''}. "
         "Ask Claude about it in ~30s.",
     )
     return {"ok": True}

@@ -46,7 +46,8 @@ what's *shown*.
 
 - **Multiple ways to ingest** - forward a reel to a [Telegram bot](docs/telegram.md) (easiest, works on iOS *and* Android, no app review), an [iOS share-sheet Shortcut](shortcuts/README.md), or an [Instagram DM webhook](docs/instagram-webhook.md).
 - **Claude actually "watches" the video** - timestamped transcript + evenly-sampled, deduplicated frames delivered as MCP image content.
-- **Three MCP tools** tuned so Claude knows to grab "the reel I just shared" with zero ceremony.
+- **More than reels** - TikToks and other video links go through the same pipeline (anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download). X posts are saved with their text, images, quote and stats (and the video, if any); X account links are saved as a profile snapshot. Both use the public [fxtwitter](https://github.com/FxEmbed/FxEmbed) API, so no X login or API key is needed.
+- **Four MCP tools** tuned so Claude knows to grab "the reel I just shared" with zero ceremony, and to look up a creator you saved before.
 - **Free transcription** via Cloudflare Workers AI `whisper-large-v3-turbo` or Groq's `whisper-large-v3` (used only when a reel has no captions).
 - **Runs anywhere** - your Mac, a Raspberry Pi, or a free-forever cloud VM. Binds to localhost; you expose it through a tunnel, so no ports are opened to the world.
 - **Self-healing & tiny** - the video is never stored (~0.6 MB of frames per reel), the disk auto-prunes, and the service auto-restarts.
@@ -55,8 +56,9 @@ what's *shown*.
 
 | Tool | What it does |
 |---|---|
-| `list_recent_reels(limit=10)` | Browse recently shared reels (id, title, transcript preview). |
-| `get_reel(reel_id?, include_frames=true, max_frames=10)` | Watch a reel - full timestamped transcript + sampled frames. **No `reel_id` → the most recent one** (that's "the reel I just shared"). |
+| `list_recent_reels(limit=10)` | Browse recently shared items (id, kind, title, preview). |
+| `search_saved(query, limit=10)` | Find saved reels, posts and accounts by creator, handle or words in them. |
+| `get_reel(reel_id?, include_frames=true, max_frames=10)` | Watch a reel - full timestamped transcript + sampled frames; for a post or account, its saved text and images. **No `reel_id` → the most recent one** (that's "the reel I just shared"). |
 | `get_reel_frames(reel_id?, start_s, end_s)` | Zoom into a specific time window for more visual detail. |
 
 ---
