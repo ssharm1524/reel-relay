@@ -7,6 +7,10 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# Speech-to-text for reels without captions. Cloudflare Workers AI is used when both
+# CLOUDFLARE_* values are set; otherwise Groq, when GROQ_API_KEY is set.
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 INGEST_SECRET = os.getenv("INGEST_SECRET", "")
 MCP_PATH_TOKEN = os.getenv("MCP_PATH_TOKEN", "")
@@ -18,8 +22,8 @@ FRAMES_ROOT = DATA_DIR / "frames"
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8787"))
 
-# How many reels to process at once. A small default keeps a 1GB VM + Groq's
-# free-tier rate limit happy under bursts; extra shares queue and drain in order.
+# How many reels to process at once. A small default keeps a 1GB VM + the
+# speech-to-text provider's free-tier rate limit happy under bursts; extra shares queue and drain in order.
 WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "2"))
 
 # Optional: let yt-dlp reuse a logged-in browser session for reels that need auth,
@@ -45,6 +49,7 @@ DEDUP_THRESHOLD = 2.0      # mean abs pixel diff on 16x16 grayscale; <= this dro
 
 GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_WHISPER_MODEL = "whisper-large-v3"
+CLOUDFLARE_WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo"
 
 
 def require_secrets() -> None:

@@ -27,7 +27,7 @@ Ever be doomscrolling reels, hit one with a genuinely good idea - for me it's us
    your server (localhost or a free cloud VM)
      ├─ yt-dlp        → download the reel (≤720p mp4)
      ├─ ffmpeg        → ~30 deduplicated keyframes (JPEG, 512px wide)
-     ├─ captions →    else Groq whisper-large-v3 → timestamped transcript
+     ├─ captions →    else Whisper (Cloudflare or Groq) → timestamped transcript
      └─ SQLite + frames on disk (the video itself is deleted)
             │
             ▼
@@ -46,8 +46,9 @@ what's *shown*.
 
 - **Multiple ways to ingest** - forward a reel to a [Telegram bot](docs/telegram.md) (easiest, works on iOS *and* Android, no app review), an [iOS share-sheet Shortcut](shortcuts/README.md), or an [Instagram DM webhook](docs/instagram-webhook.md).
 - **Claude actually "watches" the video** - timestamped transcript + evenly-sampled, deduplicated frames delivered as MCP image content.
-- **Three MCP tools** tuned so Claude knows to grab "the reel I just shared" with zero ceremony.
-- **Free transcription** via Groq's `whisper-large-v3` (falls back to it only when a reel has no captions).
+- **More than reels** - TikToks and other video links go through the same pipeline (anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download). X posts are saved with their text, images, quote and stats (and the video, if any); X account links are saved as a profile snapshot. Both use the public [fxtwitter](https://github.com/FxEmbed/FxEmbed) API, so no X login or API key is needed.
+- **Four MCP tools** tuned so Claude knows to grab "the reel I just shared" with zero ceremony, and to look up a creator you saved before.
+- **Free transcription** via Cloudflare Workers AI `whisper-large-v3-turbo` or Groq's `whisper-large-v3` (used only when a reel has no captions).
 - **Runs anywhere** - your Mac, a Raspberry Pi, or a free-forever cloud VM. Binds to localhost; you expose it through a tunnel, so no ports are opened to the world.
 - **Self-healing & tiny** - the video is never stored (~0.6 MB of frames per reel), the disk auto-prunes, and the service auto-restarts.
 
@@ -55,8 +56,9 @@ what's *shown*.
 
 | Tool | What it does |
 |---|---|
-| `list_recent_reels(limit=10)` | Browse recently shared reels (id, title, transcript preview). |
-| `get_reel(reel_id?, include_frames=true, max_frames=10)` | Watch a reel - full timestamped transcript + sampled frames. **No `reel_id` → the most recent one** (that's "the reel I just shared"). |
+| `list_recent_reels(limit=10)` | Browse recently shared items (id, kind, title, preview). |
+| `search_saved(query, limit=10)` | Find saved reels, posts and accounts by creator, handle or words in them. |
+| `get_reel(reel_id?, include_frames=true, max_frames=10)` | Watch a reel - full timestamped transcript + sampled frames; for a post or account, its saved text and images. **No `reel_id` → the most recent one** (that's "the reel I just shared"). |
 | `get_reel_frames(reel_id?, start_s, end_s)` | Zoom into a specific time window for more visual detail. |
 
 ---
@@ -64,7 +66,7 @@ what's *shown*.
 ## Quickstart (self-host in ~10 minutes)
 
 **Requirements:** Python 3.11+, [`uv`](https://docs.astral.sh/uv/), `ffmpeg`, and a free
-[Groq API key](https://console.groq.com). A [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+speech-to-text key: a [Cloudflare Workers AI token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) or a [Groq API key](https://console.groq.com). A [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
 or [Tailscale](https://tailscale.com) tunnel to expose it, and a Claude account with custom connectors.
 
 ```bash
@@ -76,7 +78,7 @@ brew install ffmpeg uv
 
 uv sync                 # install Python deps
 make secrets            # generate INGEST_SECRET + MCP_PATH_TOKEN into .env
-# add your Groq key:  echo 'GROQ_API_KEY=gsk_...' >> .env   (or edit .env)
+# add a speech-to-text key in .env: CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or GROQ_API_KEY
 make test               # offline tests - synthesizes a clip with ffmpeg, no network
 make dev                # start the server on http://127.0.0.1:8787
 ```
@@ -118,13 +120,33 @@ All settings come from environment variables (see [`.env.example`](.env.example)
 
 | Var | Required | Purpose |
 |---|---|---|
-| `GROQ_API_KEY` | for transcription | Groq key for `whisper-large-v3` (free tier). |
+| `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | for transcription | Cloudflare Workers AI `whisper-large-v3-turbo` (free daily allowance). Used when both are set. |
+| `GROQ_API_KEY` | for transcription | Groq `whisper-large-v3` (free tier). Used when the Cloudflare values are not set. |
 | `INGEST_SECRET` | ✅ | Shared secret the `/ingest` endpoint requires (`X-Ingest-Secret` header). |
 | `MCP_PATH_TOKEN` | ✅ | Long random segment in the MCP URL - the connector's only auth. |
 | `DATA_DIR`, `HOST`, `PORT` | optional | Storage location and bind address (defaults: `./data`, `127.0.0.1`, `8787`). |
 | `YTDLP_COOKIES_FROM_BROWSER` | optional | Reuse a browser's Instagram session for reels that require login. |
 
 `make secrets` fills the two required secrets for you.
+
+### Transcribe reels saved without a transcript
+
+Reels saved before a speech-to-text key was set have an empty transcript.
+Download each one again and fill it in, either on the server's machine:
+
+```bash
+python -m server.retranscribe --dry-run   # list them
+python -m server.retranscribe             # transcribe them
+```
+
+or over HTTP, which queues them on the running server's workers (outcomes go to the server log):
+
+```bash
+curl -X POST -H "X-Ingest-Secret: $INGEST_SECRET" "https://<your-host>/retranscribe?dry_run=true"
+curl -X POST -H "X-Ingest-Secret: $INGEST_SECRET" "https://<your-host>/retranscribe"   # add ?limit=1 to try one
+```
+
+It changes only the transcript; frames and the rest of each reel stay as they are, and a reel that fails is left untouched.
 
 ## Security
 
@@ -142,7 +164,7 @@ Contributions welcome - open an issue or PR.
 
 ## How it's built
 
-Python 3.11+ · [FastAPI](https://fastapi.tiangolo.com) · [FastMCP](https://github.com/jlowin/fastmcp) (streamable HTTP) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · `ffmpeg` · [Groq](https://groq.com) `whisper-large-v3` · SQLite · [`uv`](https://docs.astral.sh/uv/). One process, no external database, no build step.
+Python 3.11+ · [FastAPI](https://fastapi.tiangolo.com) · [FastMCP](https://github.com/jlowin/fastmcp) (streamable HTTP) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · `ffmpeg` · Whisper via [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) or [Groq](https://groq.com) · SQLite · [`uv`](https://docs.astral.sh/uv/). One process, no external database, no build step.
 
 ## License
 

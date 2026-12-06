@@ -1,7 +1,9 @@
-"""Unit tests for VTT + Groq transcript parsing, and offline audio extraction."""
+"""Unit tests for VTT + Whisper transcript parsing, and offline audio extraction."""
+import base64
 import json
 import subprocess
 
+import httpx
 import pytest
 
 from conftest import requires_ffmpeg
@@ -109,7 +111,7 @@ def test_parse_vtt_youtube_rolling_asr():
     ], "rolling repeats must be deduplicated, not duplicated with skewed timestamps"
 
 
-def test_parse_groq_verbose_json_segments():
+def test_parse_whisper_json_segments():
     data = {
         "text": "Hello there. General Kenobi.",
         "segments": [
@@ -118,28 +120,81 @@ def test_parse_groq_verbose_json_segments():
             {"id": 2, "start": 3.0, "end": 3.5, "text": "   "},
         ],
     }
-    segs = transcribe.parse_groq_verbose_json(data)
+    segs = transcribe.parse_whisper_json(data)
     assert segs == [
         {"start": 0.0, "end": 1.2, "text": "Hello there."},
         {"start": 1.2, "end": 3.0, "text": "General Kenobi."},
     ]
 
 
-def test_parse_groq_verbose_json_falls_back_to_text():
+def test_parse_whisper_json_falls_back_to_text():
     data = {"text": "just a blob", "duration": 12.34}
-    assert transcribe.parse_groq_verbose_json(data) == [
+    assert transcribe.parse_whisper_json(data) == [
         {"start": 0.0, "end": 12.34, "text": "just a blob"}
     ]
 
 
-def test_parse_groq_verbose_json_skips_malformed_segments():
+def test_parse_whisper_json_skips_malformed_segments():
     data = {"segments": [{"start": "x", "end": 1, "text": "bad"}, {"start": 0, "end": 1, "text": "ok"}]}
-    assert transcribe.parse_groq_verbose_json(data) == [{"start": 0.0, "end": 1.0, "text": "ok"}]
+    assert transcribe.parse_whisper_json(data) == [{"start": 0.0, "end": 1.0, "text": "ok"}]
 
 
-def test_parse_groq_verbose_json_empty():
-    assert transcribe.parse_groq_verbose_json({}) == []
-    assert transcribe.parse_groq_verbose_json({"text": "  "}) == []
+def test_parse_whisper_json_empty():
+    assert transcribe.parse_whisper_json({}) == []
+    assert transcribe.parse_whisper_json({"text": "  "}) == []
+
+
+def test_parse_whisper_json_cloudflare_result():
+    data = {
+        "transcription_info": {"language": "en", "duration": 7.5},
+        "text": "Hello there. General Kenobi.",
+        "word_count": 4,
+        "segments": [
+            {"start": 0.0, "end": 1.2, "text": "Hello there.", "words": []},
+            {"start": 1.2, "end": 3.0, "text": " General Kenobi.", "words": []},
+        ],
+        "vtt": "WEBVTT",
+    }
+    assert transcribe.parse_whisper_json(data) == [
+        {"start": 0.0, "end": 1.2, "text": "Hello there."},
+        {"start": 1.2, "end": 3.0, "text": "General Kenobi."},
+    ]
+
+
+def test_parse_whisper_json_cloudflare_falls_back_to_text():
+    data = {"transcription_info": {"duration": 7.5}, "text": "just a blob", "segments": []}
+    assert transcribe.parse_whisper_json(data) == [{"start": 0.0, "end": 7.5, "text": "just a blob"}]
+
+
+def test_transcribe_with_cloudflare_sends_base64_audio(tmp_path, monkeypatch):
+    audio = tmp_path / "audio.mp3"
+    audio.write_bytes(b"fake-mp3")
+    seen = {}
+
+    def fake_post(url, headers, json, timeout):
+        seen.update(url=url, headers=headers, json=json)
+        return httpx.Response(
+            200,
+            json={"success": True, "result": {"text": "hi", "segments": [{"start": 0, "end": 1, "text": "hi"}]}},
+        )
+
+    monkeypatch.setattr(transcribe.httpx, "post", fake_post)
+    segs = transcribe.transcribe_with_cloudflare(audio, "acct123", "tok")
+    assert segs == [{"start": 0.0, "end": 1.0, "text": "hi"}]
+    assert seen["url"].endswith("/accounts/acct123/ai/run/@cf/openai/whisper-large-v3-turbo")
+    assert seen["headers"] == {"Authorization": "Bearer tok"}
+    assert base64.b64decode(seen["json"]["audio"]) == b"fake-mp3"
+
+
+def test_transcribe_with_cloudflare_raises_on_error(tmp_path, monkeypatch):
+    audio = tmp_path / "audio.mp3"
+    audio.write_bytes(b"x")
+    monkeypatch.setattr(
+        transcribe.httpx, "post",
+        lambda *a, **k: httpx.Response(403, json={"success": False, "errors": [{"message": "denied"}]}),
+    )
+    with pytest.raises(RuntimeError, match="Cloudflare transcription failed \\(403\\)"):
+        transcribe.transcribe_with_cloudflare(audio, "acct", "bad")
 
 
 def test_format_transcript():
