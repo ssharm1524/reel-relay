@@ -51,6 +51,15 @@ def extract_urls(update: dict) -> list[str]:
     return urls
 
 
+def text_without_urls(update: dict, urls: list[str]) -> str:
+    """What the sender typed around the links, kept as their note."""
+    msg = message_of(update)
+    text = " ".join(p for p in (msg.get("text"), msg.get("caption")) if p)
+    for u in urls:
+        text = text.replace(u, " ")
+    return " ".join(text.split())
+
+
 def send_message(chat_id, text: str) -> None:
     """Best-effort reply back into the Telegram chat (feedback for the user)."""
     if not config.TELEGRAM_BOT_TOKEN or chat_id is None:

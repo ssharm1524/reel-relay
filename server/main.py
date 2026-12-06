@@ -42,7 +42,9 @@ mcp = FastMCP(
         "snapshot). When the user says 'the reel/post I just shared', call get_reel with no "
         "reel_id - that returns the most recent one. When the user asks about a creator, "
         "account or topic they saved before, call search_saved first. Use list_recent_reels "
-        "to browse, and get_reel_frames to zoom into a time window of a video."
+        "to browse, and get_reel_frames to zoom into a time window of a video. An item may "
+        "carry a note the user wrote when sharing it (why they saved it, or what they want "
+        "to do with it): treat the note as their intent."
     ),
 )
 
@@ -91,7 +93,8 @@ def _is_video(reel: dict) -> bool:
 
 
 def _reel_header(reel: dict) -> str:
-    lines = [
+    lines = [f"Note from the user: {reel['note']}"] if reel.get("note") else []
+    lines += [
         f"Kind: {reel.get('kind') or 'video'}",
         f"Title: {reel.get('title') or '(untitled)'}",
         f"Uploader: {reel.get('uploader') or '(unknown)'}",
@@ -99,7 +102,7 @@ def _reel_header(reel: dict) -> str:
         f"Shared at: {reel['created_at']} (id {reel['id']})",
     ]
     if _is_video(reel):
-        lines.insert(4, f"Duration: {reel.get('duration_s') or '?'}s")
+        lines.insert(len(lines) - 1, f"Duration: {reel.get('duration_s') or '?'}s")
         lines.append(f"Transcript source: {reel.get('transcript_source') or 'none'}")
     if reel.get("error"):
         lines.append(f"Warning: {reel['error']}")
@@ -183,6 +186,7 @@ def _summary(r: dict) -> dict:
         "url": r["url"],
         "created_at": r["created_at"],
         "status": r["status"],
+        "note": r.get("note"),
         "duration_s": r.get("duration_s"),
         "preview": (preview[:200] + "...") if len(preview) > 200 else preview,
         "error": r.get("error"),
@@ -193,7 +197,7 @@ def _summary(r: dict) -> dict:
 def list_recent_reels(limit: int = 10) -> list[dict]:
     """List the reels the user recently shared from their phone, newest first.
 
-    Returns id, title, uploader, url, created_at, status, duration_s and the first
+    Returns id, title, uploader, url, created_at, status, the user's note, duration_s and the first
     ~200 characters of the transcript. Use get_reel(reel_id) to actually watch one.
     If the user just says "the reel I sent", skip this and call get_reel directly.
     """
@@ -205,7 +209,8 @@ def list_recent_reels(limit: int = 10) -> list[dict]:
 def search_saved(query: str, limit: int = 10) -> list[dict]:
     """Find saved reels, posts and accounts by creator name, handle, or words in them.
 
-    Matches the title, author, link, transcript and saved post or profile text; every
+    Matches the title, author, link, transcript, saved post or profile text and the
+    user's note; every
     word of the query must appear. Use this when the user asks about a creator or topic
     they saved before ("what does @someone do?"), then get_reel(id) to read a result.
     """
@@ -315,6 +320,11 @@ app.mount(f"/mcp-{config.MCP_PATH_TOKEN}", mcp_app)
 
 class IngestBody(BaseModel):
     url: str
+    note: str | None = None
+
+
+class NoteBody(BaseModel):
+    note: str = ""
 
 
 def _check_secret(request: Request) -> None:
@@ -339,10 +349,29 @@ def ingest(body: IngestBody, request: Request, background: BackgroundTasks) -> d
     if not url.lower().startswith(("http://", "https://")):
         log.warning("rejected ingest (400): request body url was %r", body.url[:200])
         raise HTTPException(status_code=400, detail="url must be an http(s) URL")
-    reel_id = store.create_reel(url)
+    reel_id = store.create_reel(url, note=body.note)
     enqueue(run_pipeline, reel_id, url)
     log.info("[%s] queued: %s", reel_id, url)
     return {"id": reel_id, "status": "pending"}
+
+
+@app.post("/reels/{reel_id}/note")
+def reel_add_note(reel_id: str, body: NoteBody, request: Request) -> dict:
+    """Add a line to an item's note; reel_id 'latest' means the most recently shared one.
+
+    A blank note changes nothing, so a Shortcut can send whatever was typed, even nothing.
+    """
+    _check_secret(request)
+    if reel_id == "latest":
+        newest = store.latest_reel()
+        if newest is None:
+            raise HTTPException(status_code=404, detail="nothing has been shared yet")
+        reel_id = newest["id"]
+    note = store.add_note(reel_id, body.note)
+    if note is None:
+        raise HTTPException(status_code=404, detail="no such reel")
+    log.info("[%s] note %s", reel_id, "added" if body.note.strip() else "left as is (blank)")
+    return {"id": reel_id, "note": note}
 
 
 @app.post("/retranscribe")
@@ -490,8 +519,9 @@ async def telegram_webhook(request: Request, background: BackgroundTasks):
             )
         return {"ok": True}
 
+    note = telegram.text_without_urls(update, urls)
     for url in urls:
-        reel_id = store.create_reel(url)
+        reel_id = store.create_reel(url, note=note)
         enqueue(run_pipeline, reel_id, url)
         log.info("[%s] queued from Telegram (sender %s): %s", reel_id, sender_id, url)
     background.add_task(

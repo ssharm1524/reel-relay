@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS reels (
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT,
     kind TEXT NOT NULL DEFAULT 'video',
-    content_json TEXT
+    content_json TEXT,
+    note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reels_created_at ON reels(created_at DESC);
 """
@@ -39,6 +40,7 @@ def _connect() -> sqlite3.Connection:
 _ADDED_COLUMNS = {
     "kind": "TEXT NOT NULL DEFAULT 'video'",
     "content_json": "TEXT",
+    "note": "TEXT",
 }
 
 
@@ -67,15 +69,27 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     return d
 
 
-def create_reel(url: str) -> str:
+def create_reel(url: str, note: str | None = None) -> str:
     reel_id = uuid.uuid4().hex[:12]
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with closing(_connect()) as conn, conn:
         conn.execute(
-            "INSERT INTO reels (id, url, created_at, status) VALUES (?, ?, ?, 'pending')",
-            (reel_id, url, now),
+            "INSERT INTO reels (id, url, created_at, status, note) VALUES (?, ?, ?, 'pending', ?)",
+            (reel_id, url, now, (note or "").strip() or None),
         )
     return reel_id
+
+
+def add_note(reel_id: str, text: str) -> str | None:
+    """Append a line to the item's note; returns the whole note, or None if no such item."""
+    text = text.strip()
+    with closing(_connect()) as conn, conn:
+        row = conn.execute("SELECT note FROM reels WHERE id=?", (reel_id,)).fetchone()
+        if row is None:
+            return None
+        note = "\n".join(n for n in (row["note"], text) if n) or None
+        conn.execute("UPDATE reels SET note=? WHERE id=?", (note, reel_id))
+    return note or ""
 
 
 def mark_ready(
@@ -182,13 +196,14 @@ def list_reels(limit: int = 10) -> list[dict]:
 
 
 def search(query: str, limit: int = 10) -> list[dict]:
-    """Ready items whose title, author, link, transcript or saved text contain every word."""
+    """Ready items whose title, author, link, transcript, saved text or note contain every word."""
     words = [w for w in query.lower().split() if w]
     if not words:
         return []
     haystack = (
         "lower(coalesce(title,'') || ' ' || coalesce(uploader,'') || ' ' || url || ' ' "
-        "|| coalesce(transcript_json,'') || ' ' || coalesce(content_json,''))"
+        "|| coalesce(transcript_json,'') || ' ' || coalesce(content_json,'') || ' ' "
+        "|| coalesce(note,''))"
     )
     where = " AND ".join(f"instr({haystack}, ?) > 0" for _ in words)
     with closing(_connect()) as conn:
