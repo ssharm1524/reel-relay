@@ -44,7 +44,9 @@ mcp = FastMCP(
         "account or topic they saved before, call search_saved first. Use list_recent_reels "
         "to browse, and get_reel_frames to zoom into a time window of a video. An item may "
         "carry a note the user wrote when sharing it (why they saved it, or what they want "
-        "to do with it): treat the note as their intent."
+        "to do with it): treat the note as their intent. Items of kind 'thought' are ideas "
+        "the user typed with no link; list them with list_recent_reels(kind='thought') and "
+        "find them with search_saved."
     ),
 )
 
@@ -93,6 +95,8 @@ def _is_video(reel: dict) -> bool:
 
 
 def _reel_header(reel: dict) -> str:
+    if reel.get("kind") == "thought":
+        return f"Kind: thought\nSaved at: {reel['created_at']} (id {reel['id']})\n\n{reel.get('note') or ''}"
     lines = [f"Note from the user: {reel['note']}"] if reel.get("note") else []
     lines += [
         f"Kind: {reel.get('kind') or 'video'}",
@@ -176,7 +180,11 @@ def _frame_blocks(reel: dict, entries: list[dict]) -> tuple[str, list]:
 
 
 def _summary(r: dict) -> dict:
-    preview = " ".join(seg["text"] for seg in r.get("transcript") or []) or _content_text(r)
+    preview = (
+        " ".join(seg["text"] for seg in r.get("transcript") or [])
+        or _content_text(r)
+        or (r.get("note") or "" if r.get("kind") == "thought" else "")
+    )
     preview = " ".join(preview.split())
     return {
         "id": r["id"],
@@ -194,15 +202,18 @@ def _summary(r: dict) -> dict:
 
 
 @mcp.tool
-def list_recent_reels(limit: int = 10) -> list[dict]:
-    """List the reels the user recently shared from their phone, newest first.
+def list_recent_reels(limit: int = 10, kind: str | None = None) -> list[dict]:
+    """List the reels, posts, accounts and thoughts the user recently sent, newest first.
+
+    kind narrows the list: 'video', 'post', 'account' or 'thought' (ideas typed with
+    no link).
 
     Returns id, title, uploader, url, created_at, status, the user's note, duration_s and the first
     ~200 characters of the transcript. Use get_reel(reel_id) to actually watch one.
     If the user just says "the reel I sent", skip this and call get_reel directly.
     """
     limit = max(1, min(int(limit), 50))
-    return [_summary(r) for r in store.list_reels(limit=limit)]
+    return [_summary(r) for r in store.list_reels(limit=limit, kind=kind or None)]
 
 
 @mcp.tool
@@ -239,7 +250,7 @@ def get_reel(reel_id: str | None = None, include_frames: bool = True, max_frames
     if _is_video(reel):
         text += "\n\nTranscript:\n" + format_transcript(reel.get("transcript") or [])
     blocks: list = []
-    if include_frames:
+    if include_frames and reel.get("frames_dir"):
         max_frames = max(1, min(int(max_frames), 20))
         entries = evenly_sample(load_manifest(Path(reel["frames_dir"])), max_frames)
         summary, frame_blocks = _frame_blocks(reel, entries)
@@ -269,6 +280,8 @@ def get_reel_frames(
     if end_s < start_s:
         start_s, end_s = end_s, start_s
 
+    if not reel.get("frames_dir"):
+        return [TextContent(type="text", text=f"Item {reel['id']} has no frames.")]
     manifest = load_manifest(Path(reel["frames_dir"]))
     window = [e for e in manifest if start_s <= e["t"] <= end_s]
     if not window:
@@ -327,6 +340,10 @@ class NoteBody(BaseModel):
     note: str = ""
 
 
+class ThoughtBody(BaseModel):
+    text: str
+
+
 def _check_secret(request: Request) -> None:
     provided = request.headers.get("x-ingest-secret", "")
     # compare bytes: compare_digest raises TypeError on non-ASCII str input (-> 500)
@@ -353,6 +370,17 @@ def ingest(body: IngestBody, request: Request, background: BackgroundTasks) -> d
     enqueue(run_pipeline, reel_id, url)
     log.info("[%s] queued: %s", reel_id, url)
     return {"id": reel_id, "status": "pending"}
+
+
+@app.post("/thoughts")
+def thought_create(body: ThoughtBody, request: Request) -> dict:
+    """Save an idea with no link attached."""
+    _check_secret(request)
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="the thought is empty")
+    thought_id = store.create_thought(body.text)
+    log.info("[%s] thought saved", thought_id)
+    return {"id": thought_id}
 
 
 @app.post("/reels/{reel_id}/note")
@@ -510,11 +538,18 @@ async def telegram_webhook(request: Request, background: BackgroundTasks):
 
     urls = telegram.extract_urls(update)
     if not urls:
-        text = msg.get("text") or ""
-        if chat_id and (text.startswith("/start") or not text):
+        text = (msg.get("text") or "").strip()
+        if text and not text.startswith("/"):
+            thought_id = store.create_thought(text)
+            log.info("[%s] thought saved from Telegram (sender %s)", thought_id, sender_id)
+            if chat_id:
+                background.add_task(telegram.send_message, chat_id, "Saved your thought.")
+            return {"ok": True}
+        if chat_id:
             background.add_task(
                 telegram.send_message, chat_id,
-                f"Share or forward a reel, TikTok, or X post or account to me and I'll add it to Claude. "
+                f"Share or forward a reel, TikTok, or X post or account to me and I'll add it to Claude, "
+                "or type a thought and I'll save it. "
                 f"(your Telegram id is {sender_id})",
             )
         return {"ok": True}

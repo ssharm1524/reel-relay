@@ -80,6 +80,22 @@ def create_reel(url: str, note: str | None = None) -> str:
     return reel_id
 
 
+def create_thought(text: str) -> str:
+    """Save a thought typed on the phone: no link, ready at once, the text kept as its note."""
+    text = text.strip()
+    thought_id = uuid.uuid4().hex[:12]
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    first_line = text.splitlines()[0]
+    title = first_line if len(first_line) <= 80 else first_line[:77] + "..."
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT INTO reels (id, url, created_at, status, kind, title, note) "
+            "VALUES (?, '', ?, 'ready', 'thought', ?, ?)",
+            (thought_id, now, title, text),
+        )
+    return thought_id
+
+
 def add_note(reel_id: str, text: str) -> str | None:
     """Append a line to the item's note; returns the whole note, or None if no such item."""
     text = text.strip()
@@ -174,7 +190,8 @@ def get_reel(reel_id: str) -> dict | None:
 def latest_reel() -> dict | None:
     with closing(_connect()) as conn:
         row = conn.execute(
-            "SELECT * FROM reels ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            "SELECT * FROM reels WHERE kind != 'thought' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
         ).fetchone()
     return _row_to_dict(row) if row else None
 
@@ -182,15 +199,18 @@ def latest_reel() -> dict | None:
 def latest_ready_reel() -> dict | None:
     with closing(_connect()) as conn:
         row = conn.execute(
-            "SELECT * FROM reels WHERE status='ready' ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            "SELECT * FROM reels WHERE status='ready' AND kind != 'thought' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
         ).fetchone()
     return _row_to_dict(row) if row else None
 
 
-def list_reels(limit: int = 10) -> list[dict]:
+def list_reels(limit: int = 10, kind: str | None = None) -> list[dict]:
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT * FROM reels ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+            "SELECT * FROM reels WHERE ? IS NULL OR kind = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (kind, kind, limit),
         ).fetchall()
     return [_row_to_dict(r) for r in rows]
 

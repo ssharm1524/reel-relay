@@ -67,3 +67,16 @@ variant of the shortcut where step 5's input is **Clipboard** instead of Shortcu
   `launchctl list | grep reelrelay` and `data/logs/`.
 - **Reel stays `pending` then `failed`** - check `data/logs/server.err.log`; some reels
   require Instagram login (see `YTDLP_COOKIES_FROM_BROWSER` in the main README).
+
+## Thoughts with no link
+
+A **Thought for Claude** Shortcut saves an idea on its own, with no reel attached.
+Put it on the Action Button for one press.
+
+1. **Ask for Input**: type **Text**, prompt `Thought for Claude`. Dictation works here.
+2. **Get Contents of URL**: `https://reels.example.com/thoughts`, `POST`, the
+   `X-Ingest-Secret` header, JSON body `text` = **Provided Input**.
+3. **Show Notification**: `Thought saved`.
+
+In Claude, `list_recent_reels(kind="thought")` lists them and `search_saved` finds them.
+In Telegram, any message with no link is saved as a thought.
