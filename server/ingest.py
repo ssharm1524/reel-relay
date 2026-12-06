@@ -12,7 +12,12 @@ from yt_dlp.utils import DownloadError
 
 from . import config, store
 from .frames import extract_frames, ffprobe_duration
-from .transcribe import extract_audio, parse_vtt, transcribe_with_groq
+from .transcribe import (
+    extract_audio,
+    parse_vtt,
+    transcribe_with_cloudflare,
+    transcribe_with_groq,
+)
 
 log = logging.getLogger("reel-relay.ingest")
 
@@ -103,7 +108,7 @@ def find_caption_file(workdir: Path) -> Path | None:
 
 
 def _build_transcript(video: Path, workdir: Path) -> tuple[list[dict], str, str | None]:
-    """Returns (segments, source, warning). Captions first, then Groq whisper."""
+    """Returns (segments, source, warning). Captions first, then Whisper (Cloudflare or Groq)."""
     vtt = find_caption_file(workdir)
     if vtt is not None:
         try:
@@ -113,10 +118,19 @@ def _build_transcript(video: Path, workdir: Path) -> tuple[list[dict], str, str 
         except Exception as e:  # noqa: BLE001 - captions are best-effort
             log.warning("caption parse failed (%s), falling back to whisper", e)
 
-    if not config.GROQ_API_KEY:
-        return [], "none", "no captions found and GROQ_API_KEY is not set; transcript empty"
+    use_cloudflare = bool(config.CLOUDFLARE_ACCOUNT_ID and config.CLOUDFLARE_API_TOKEN)
+    if not use_cloudflare and not config.GROQ_API_KEY:
+        return [], "none", (
+            "no captions found and no speech-to-text key is set "
+            "(CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN, or GROQ_API_KEY); transcript empty"
+        )
     try:
         audio = extract_audio(video, workdir / "audio.mp3")
+        if use_cloudflare:
+            segments = transcribe_with_cloudflare(
+                audio, config.CLOUDFLARE_ACCOUNT_ID, config.CLOUDFLARE_API_TOKEN
+            )
+            return segments, f"cloudflare/{config.CLOUDFLARE_WHISPER_MODEL}", None
         segments = transcribe_with_groq(audio, config.GROQ_API_KEY)
         return segments, f"groq/{config.GROQ_WHISPER_MODEL}", None
     except Exception as e:  # noqa: BLE001 - keep frames usable even if audio fails
@@ -200,7 +214,7 @@ def run_pipeline_media(reel_id: str, media_url: str, title: str = "") -> None:
 
 # ---------------------------------------------------------------------------
 # Bounded worker queue: process a few reels at a time so a burst of shares
-# (e.g. 15 reels in a minute) can't overwhelm a small VM or Groq's rate limit.
+# (e.g. 15 reels in a minute) can't overwhelm a small VM or the speech-to-text rate limit.
 # Extra reels wait in the queue as 'pending' and drain in order.
 # ---------------------------------------------------------------------------
 

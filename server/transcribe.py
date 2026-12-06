@@ -1,4 +1,5 @@
-"""Transcription: caption (VTT) parsing, audio extraction, Groq whisper-large-v3."""
+"""Transcription: caption (VTT) parsing, audio extraction, Whisper via Cloudflare or Groq."""
+import base64
 import logging
 import re
 import subprocess
@@ -84,8 +85,8 @@ def parse_vtt(text: str) -> list[dict]:
     return segments
 
 
-def parse_groq_verbose_json(data: dict) -> list[dict]:
-    """Normalize a Groq/OpenAI verbose_json transcription response."""
+def parse_whisper_json(data: dict) -> list[dict]:
+    """Normalize a Whisper response: Groq/OpenAI verbose_json or Cloudflare Workers AI."""
     segments = data.get("segments")
     out: list[dict] = []
     if isinstance(segments, list):
@@ -107,7 +108,8 @@ def parse_groq_verbose_json(data: dict) -> list[dict]:
         text = str(data.get("text") or "").strip()
         if text:
             try:
-                end = round(float(data.get("duration") or 0.0), 2)
+                duration = data.get("duration") or (data.get("transcription_info") or {}).get("duration")
+                end = round(float(duration or 0.0), 2)
             except (TypeError, ValueError):
                 end = 0.0
             out = [{"start": 0.0, "end": end, "text": text}]
@@ -115,7 +117,7 @@ def parse_groq_verbose_json(data: dict) -> list[dict]:
 
 
 def extract_audio(video: Path, out_mp3: Path) -> Path:
-    """Mono 16 kHz 64 kbps mp3 - small enough for Groq's upload limits."""
+    """Mono 16 kHz 64 kbps mp3 - small enough for the providers' upload limits."""
     proc = subprocess.run(
         [
             "ffmpeg", "-v", "error",
@@ -146,7 +148,28 @@ def transcribe_with_groq(audio: Path, api_key: str) -> list[dict]:
         )
     if resp.status_code != 200:
         raise RuntimeError(f"Groq transcription failed ({resp.status_code}): {resp.text[:300]}")
-    return parse_groq_verbose_json(resp.json())
+    return parse_whisper_json(resp.json())
+
+
+def transcribe_with_cloudflare(audio: Path, account_id: str, api_token: str) -> list[dict]:
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+        f"/ai/run/{config.CLOUDFLARE_WHISPER_MODEL}"
+    )
+    resp = httpx.post(
+        url,
+        headers={"Authorization": f"Bearer {api_token}"},
+        json={"audio": base64.b64encode(audio.read_bytes()).decode("ascii")},
+        timeout=httpx.Timeout(180.0, connect=15.0),
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"Cloudflare transcription failed ({resp.status_code}): {resp.text[:300]}"
+        )
+    body = resp.json()
+    if not body.get("success", True) or not isinstance(body.get("result"), dict):
+        raise RuntimeError(f"Cloudflare transcription failed: {str(body.get('errors'))[:300]}")
+    return parse_whisper_json(body["result"])
 
 
 def _fmt_ts(seconds: float) -> str:
