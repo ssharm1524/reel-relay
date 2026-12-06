@@ -198,3 +198,9 @@ def search(query: str, limit: int = 10) -> list[dict]:
             (*words, limit),
         ).fetchall()
     return [_row_to_dict(r) for r in rows]
+
+
+def delete_reel(reel_id: str) -> bool:
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute("DELETE FROM reels WHERE id=?", (reel_id,))
+    return cur.rowcount > 0

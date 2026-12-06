@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import secrets as pysecrets
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -376,6 +377,22 @@ def reel_detail(reel_id: str, request: Request) -> dict:
     if reel.get("frames_dir"):
         reel["frames"] = [e["t"] for e in load_manifest(Path(reel["frames_dir"]))]
     return reel
+
+
+@app.delete("/reels/{reel_id}")
+def reel_delete(reel_id: str, request: Request) -> dict:
+    """Delete a saved item and its frames or images."""
+    _check_secret(request)
+    reel = store.get_reel(reel_id)
+    if reel is None:
+        raise HTTPException(status_code=404, detail="no such reel")
+    if reel["status"] == "pending":
+        raise HTTPException(status_code=409, detail="still processing; delete it once it is done")
+    frames_dir = config.FRAMES_ROOT / reel_id
+    store.delete_reel(reel_id)
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    log.info("[%s] deleted (%s)", reel_id, reel.get("title") or reel["url"])
+    return {"deleted": reel_id}
 
 
 # ---------------------------------------------------------------------------
